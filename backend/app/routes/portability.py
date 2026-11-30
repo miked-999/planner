@@ -12,7 +12,13 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import ValidationError
 
-from ..db import import_checkpoints_db, is_db_non_empty, list_checkpoints_db, read_plan, write_plan
+from ..db import (
+    get_plan_version,
+    is_db_non_empty,
+    list_checkpoints_db,
+    read_plan,
+    write_plan,
+)
 from ..schemas import (
     Assignment,
     CheckpointDetail,
@@ -88,7 +94,7 @@ def _normalize_legacy_plan_dict(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.post("/import/json", response_model=PlanDocument)
-def import_json(payload: dict[str, Any]) -> PlanDocument:
+def import_json(payload: dict[str, Any], response: Response) -> PlanDocument:
     try:
         raw_plan = payload.get("plan", payload)
         if not isinstance(raw_plan, dict):
@@ -107,9 +113,8 @@ def import_json(payload: dict[str, Any]) -> PlanDocument:
 
     if is_db_non_empty():
         create_snapshot("Auto pre-JSON-import")
-    saved = write_plan(validated)
-    if validated_checkpoints:
-        import_checkpoints_db(validated_checkpoints)
+    saved = write_plan(validated, checkpoints=validated_checkpoints)
+    response.headers["ETag"] = f'"{get_plan_version()}"'
     return saved
 
 
@@ -342,7 +347,7 @@ def _parse_flexible_date(raw: str | None) -> str | None:
 
 
 @router.post("/import/csv/projects")
-def import_projects_csv(req: CsvImportRequest) -> dict[str, Any]:
+def import_projects_csv(req: CsvImportRequest, response: Response) -> dict[str, Any]:
     if not req.csv_text.strip():
         raise HTTPException(status_code=422, detail="CSV content is empty")
 
@@ -525,6 +530,7 @@ def import_projects_csv(req: CsvImportRequest) -> dict[str, Any]:
     if is_db_non_empty():
         create_snapshot("Auto pre-CSV-import")
     saved = write_plan(updated_plan)
+    response.headers["ETag"] = f'"{get_plan_version()}"'
     return {
         "imported_count": imported_count,
         "created_people": created_people,

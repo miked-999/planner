@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app import db
 from app.main import app
+from app.schemas import CheckpointDetail, PlanDocument
 
 
 @pytest.fixture()
@@ -38,6 +40,55 @@ def test_empty_and_seed_plan(client: TestClient) -> None:
     assert len(seeded["people"]) == 5
     assert len(seeded["tasks"]) == 6
     assert len(seeded["dependencies"]) == 6
+
+
+def test_plan_put_rejects_stale_version(client: TestClient) -> None:
+    seeded = client.post("/api/plan/seed").json()
+    initial = client.get("/api/plan")
+    etag = initial.headers["etag"]
+
+    updated = {**seeded, "people": [*seeded["people"], {"id": "p-new", "name": "New Person"}]}
+    missing_precondition = client.put("/api/plan", json=updated)
+    assert missing_precondition.status_code == 428
+
+    first_write = client.put("/api/plan", json=updated, headers={"If-Match": etag})
+    assert first_write.status_code == 200
+    assert first_write.headers["etag"] != etag
+
+    stale_people = [dict(person) for person in updated["people"]]
+    stale_people[0]["name"] = "Stale Name"
+    stale = {**updated, "people": stale_people}
+    stale_write = client.put("/api/plan", json=stale, headers={"If-Match": etag})
+    assert stale_write.status_code == 412
+    saved_people = client.get("/api/plan").json()["people"]
+    assert "p-new" in {person["id"] for person in saved_people}
+    assert saved_people[0]["name"] != "Stale Name"
+
+
+def test_plan_and_imported_checkpoints_write_atomically(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = client.post("/api/plan/seed").json()
+    original_version = client.get("/api/plan").headers["etag"]
+
+    def fail_checkpoint_insert(
+        _conn: sqlite3.Connection, _checkpoints: list[CheckpointDetail]
+    ) -> None:
+        raise sqlite3.IntegrityError("simulated checkpoint insert failure")
+
+    monkeypatch.setattr(db, "_insert_checkpoints", fail_checkpoint_insert)
+    checkpoint = CheckpointDetail(
+        id="checkpoint-failure",
+        label="Import checkpoint",
+        created_at="2026-11-30T00:00:00Z",
+        plan=PlanDocument(),
+    )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.write_plan(PlanDocument(), checkpoints=[checkpoint])
+
+    assert client.get("/api/plan").json() == original
+    assert client.get("/api/plan").headers["etag"] == original_version
 
 
 def test_circular_dependency_rejected(client: TestClient) -> None:
@@ -186,11 +237,17 @@ def test_backups_create_list_restore_delete(client: TestClient) -> None:
     # Clear live DB
     client.post("/api/plan/clear")
     assert client.get("/api/plan").json()["projects"] == []
+    version_before_restore = int(client.get("/api/plan").headers["etag"].strip('"'))
 
     # Restore from snapshot
     restore_res = client.post(f"/api/backups/{snap['filename']}/restore")
     assert restore_res.status_code == 200
     assert len(restore_res.json()["projects"]) == 7
+    assert int(restore_res.headers["etag"].strip('"')) > version_before_restore
+    assert any(
+        backup["label"] == "Auto pre-backup-restore"
+        for backup in client.get("/api/backups").json()
+    )
 
     # List and delete
     backups = client.get("/api/backups").json()
@@ -264,7 +321,8 @@ def test_tbd_placeholder_assignments_and_v1_migration(
                 "end_date": None,
             }
         )
-        put_res = c.put("/api/plan", json=migrated)
+        etag = c.get("/api/plan").headers["etag"]
+        put_res = c.put("/api/plan", json=migrated, headers={"If-Match": etag})
         assert put_res.status_code == 200
         saved_tbd = [a for a in put_res.json()["assignments"] if a["id"] == "a-tbd"][0]
         assert saved_tbd["person_id"] is None
@@ -356,7 +414,8 @@ def test_project_manual_order_and_archive_roundtrip(client: TestClient) -> None:
         if p["id"] == ordered_ids[0]:
             p["archived"] = True
 
-    saved = client.put("/api/plan", json=seed)
+    etag = client.get("/api/plan").headers["etag"]
+    saved = client.put("/api/plan", json=seed, headers={"If-Match": etag})
     assert saved.status_code == 200
     reloaded = client.get("/api/plan").json()
     assert [p["id"] for p in reloaded["projects"]] == ordered_ids
@@ -386,6 +445,8 @@ def test_v4_database_migrates_archived_column(
     conn = sqlite3.connect(db_file)
     conn.executescript(
         """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta (key, value) VALUES ('schema_version', '4');
         CREATE TABLE projects (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -419,3 +480,17 @@ def test_v4_database_migrates_archived_column(
         plan = c.get("/api/plan").json()
     assert [p["id"] for p in plan["projects"]] == ["p-1", "p-2"]
     assert all(p["archived"] is False for p in plan["projects"])
+    migrated_conn = sqlite3.connect(db_file)
+    try:
+        assert migrated_conn.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()[0] == "6"
+        indexes = {
+            row[0] for row in migrated_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        assert "idx_tasks_project_order" in indexes
+        assert "idx_assignments_person" in indexes
+    finally:
+        migrated_conn.close()

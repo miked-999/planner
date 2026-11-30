@@ -35,6 +35,12 @@ make test
 - **Presentation Mode & Stakeholder Snapshots**: Toggle **Present** for a clean read-only view, or click **Snapshot** to export high-DPI PNGs, copy to clipboard, or print a 1-page Landscape PDF.
 - Lossless JSON & Excel CSV exports available via **Data** in the top bar.
 
+## Persistence & API behavior
+
+- SQLite schema upgrades run as ordered migrations at application startup.
+- `GET /api/plan` returns an `ETag`; `PUT /api/plan` requires that value in `If-Match`. Stale writes return `412` instead of overwriting newer changes.
+- Restoring a database backup first creates an automatic snapshot of the current database.
+
 
 .\.venv\Scripts\Activate.ps1 
 

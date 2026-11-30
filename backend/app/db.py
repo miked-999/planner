@@ -24,6 +24,12 @@ from .schemas import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+class PlanVersionConflict(Exception):
+    def __init__(self, current_version: int) -> None:
+        self.current_version = current_version
+        super().__init__(f"Plan has changed; current version is {current_version}")
+
+
 def get_db_path() -> Path:
     env_path = os.environ.get("PLANNER_DB_PATH")
     path = Path(env_path) if env_path else REPO_ROOT / "data" / "planner.db"
@@ -142,132 +148,172 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_assignments_v2(conn: sqlite3.Connection) -> None:
+    columns = conn.execute("PRAGMA table_info(assignments)").fetchall()
+    names = {row["name"] for row in columns}
+    person_col = next((row for row in columns if row["name"] == "person_id"), None)
+    if not columns or (
+        "placeholder_label" in names and (person_col is None or person_col["notnull"] == 0)
+    ):
+        return
+
+    placeholder_expr = "placeholder_label" if "placeholder_label" in names else "NULL"
+    conn.execute(
+        """
+        CREATE TABLE assignments_v2 (
+            id TEXT PRIMARY KEY,
+            person_id TEXT REFERENCES people(id) ON DELETE CASCADE,
+            placeholder_label TEXT,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+            allocation_pct INTEGER,
+            start_date TEXT,
+            end_date TEXT
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        INSERT INTO assignments_v2 (
+            id, person_id, placeholder_label, project_id, task_id, allocation_pct, start_date, end_date
+        )
+        SELECT id, person_id, {placeholder_expr}, project_id, task_id, allocation_pct, start_date, end_date
+        FROM assignments
+        """
+    )
+    conn.execute("DROP TABLE assignments")
+    conn.execute("ALTER TABLE assignments_v2 RENAME TO assignments")
+
+
+def _migrate_schedule_dates_v3(conn: sqlite3.Connection) -> None:
+    project_columns = conn.execute("PRAGMA table_info(projects)").fetchall()
+    project_names = {row["name"] for row in project_columns}
+    project_start = next(
+        (row for row in project_columns if row["name"] == "expected_start"), None
+    )
+    if project_columns and (
+        "estimated_days" not in project_names
+        or (project_start is not None and project_start["notnull"] == 1)
+    ):
+        estimate_expr = "estimated_days" if "estimated_days" in project_names else "10"
+        conn.execute(
+            """
+            CREATE TABLE projects_v3 (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                expected_start TEXT, actual_start TEXT, expected_end TEXT, estimated_days INTEGER DEFAULT 10,
+                original_expected_end TEXT, required_by TEXT, actual_end TEXT,
+                percent_complete INTEGER NOT NULL DEFAULT 0, auto_progress INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'planned', priority TEXT NOT NULL DEFAULT 'medium',
+                color TEXT NOT NULL DEFAULT '#3b82f6', notes TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            f"""
+            INSERT INTO projects_v3 (
+                id, name, description, expected_start, actual_start, expected_end, estimated_days,
+                original_expected_end, required_by, actual_end, percent_complete, auto_progress,
+                status, priority, color, notes, sort_order
+            )
+            SELECT id, name, description, expected_start, actual_start, expected_end, {estimate_expr},
+                   original_expected_end, required_by, actual_end, percent_complete, auto_progress,
+                   status, priority, color, notes, sort_order
+            FROM projects
+            """
+        )
+        conn.execute("DROP TABLE projects")
+        conn.execute("ALTER TABLE projects_v3 RENAME TO projects")
+
+    task_columns = conn.execute("PRAGMA table_info(tasks)").fetchall()
+    task_start = next((row for row in task_columns if row["name"] == "expected_start"), None)
+    if task_columns and task_start is not None and task_start["notnull"] == 1:
+        conn.execute(
+            """
+            CREATE TABLE tasks_v3 (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                expected_start TEXT, actual_start TEXT, expected_end TEXT,
+                original_expected_end TEXT, required_by TEXT, actual_end TEXT,
+                percent_complete INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'planned', priority TEXT NOT NULL DEFAULT 'medium',
+                notes TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        task_names = _column_names(conn, "tasks")
+        task_fields = (
+            "id, project_id, name, description, expected_start, actual_start, expected_end, "
+            "original_expected_end, required_by, actual_end, percent_complete, status, priority, notes, sort_order"
+        )
+        available_fields = [field.strip() for field in task_fields.split(",") if field.strip() in task_names]
+        conn.execute(
+            f"INSERT INTO tasks_v3 ({', '.join(available_fields)}) "
+            f"SELECT {', '.join(available_fields)} FROM tasks"
+        )
+        conn.execute("DROP TABLE tasks")
+        conn.execute("ALTER TABLE tasks_v3 RENAME TO tasks")
+
+
+def _migrate_archived_v5(conn: sqlite3.Connection) -> None:
+    columns = _column_names(conn, "projects")
+    if columns and "archived" not in columns:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+        )
+
+
+def _migrate_indexes_v6(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project_order ON tasks(project_id, sort_order)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_assignments_person ON assignments(person_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_assignments_project ON assignments(project_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_unavailabilities_person_dates ON unavailabilities(person_id, start_date, end_date)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dependencies_from ON dependencies(from_type, from_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dependencies_to ON dependencies(to_type, to_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_checkpoints_created ON checkpoints(created_at)")
+
+
+SCHEMA_MIGRATIONS = (
+    (2, _migrate_assignments_v2),
+    (3, _migrate_schedule_dates_v3),
+    (5, _migrate_archived_v5),
+    (6, _migrate_indexes_v6),
+)
+CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
+
+
 def init_db(db_path: Path | None = None) -> None:
     conn = connect(db_path)
     try:
-        # Temporarily disable FK checks if table rebuilds are needed
+        conn.executescript(SCHEMA_SQL)
         conn.execute("PRAGMA foreign_keys=OFF;")
-        with conn:
-            conn.executescript(SCHEMA_SQL)
+        version_row = conn.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+        schema_version = int(version_row["value"]) if version_row else 1
+        if schema_version > CURRENT_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Database schema version {schema_version} is newer than supported version "
+                f"{CURRENT_SCHEMA_VERSION}"
+            )
 
-            # v3 migration: nullable expected_start/expected_end + estimated_days on projects
-            p_cols = conn.execute("PRAGMA table_info(projects)").fetchall()
-            p_col_names = {r["name"] for r in p_cols}
-            p_start_col = next((r for r in p_cols if r["name"] == "expected_start"), None)
-            if p_cols and (
-                "estimated_days" not in p_col_names
-                or (p_start_col is not None and p_start_col["notnull"] == 1)
-            ):
-                est_expr = "estimated_days" if "estimated_days" in p_col_names else "10"
-                conn.executescript(
-                    f"""
-                    CREATE TABLE projects_v3 (
-                        id TEXT PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        description TEXT NOT NULL DEFAULT '',
-                        expected_start TEXT,
-                        actual_start TEXT,
-                        expected_end TEXT,
-                        estimated_days INTEGER DEFAULT 10,
-                        original_expected_end TEXT,
-                        required_by TEXT,
-                        actual_end TEXT,
-                        percent_complete INTEGER NOT NULL DEFAULT 0,
-                        auto_progress INTEGER NOT NULL DEFAULT 1,
-                        status TEXT NOT NULL DEFAULT 'planned',
-                        priority TEXT NOT NULL DEFAULT 'medium',
-                        color TEXT NOT NULL DEFAULT '#3b82f6',
-                        notes TEXT NOT NULL DEFAULT '',
-                        sort_order INTEGER NOT NULL DEFAULT 0
-                    );
-                    INSERT INTO projects_v3 (
-                        id, name, description, expected_start, actual_start, expected_end,
-                        estimated_days, original_expected_end, required_by, actual_end,
-                        percent_complete, auto_progress, status, priority, color, notes, sort_order
-                    )
-                    SELECT
-                        id, name, description, expected_start, actual_start, expected_end,
-                        {est_expr}, original_expected_end, required_by, actual_end,
-                        percent_complete, auto_progress, status, priority, color, notes, sort_order
-                    FROM projects;
-                    DROP TABLE projects;
-                    ALTER TABLE projects_v3 RENAME TO projects;
-                    """
-                )
-
-            # v5 migration: archived flag on projects (completed projects hidden from timeline views)
-            p_col_names_v5 = {
-                r["name"] for r in conn.execute("PRAGMA table_info(projects)").fetchall()
-            }
-            if p_col_names_v5 and "archived" not in p_col_names_v5:
+        for target_version, migrate in SCHEMA_MIGRATIONS:
+            if schema_version >= target_version:
+                continue
+            with conn:
+                migrate(conn)
                 conn.execute(
-                    "ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                    (str(target_version),),
                 )
+            schema_version = target_version
 
-            # v3 migration: nullable expected_start/expected_end on tasks
-            t_cols = conn.execute("PRAGMA table_info(tasks)").fetchall()
-            t_start_col = next((r for r in t_cols if r["name"] == "expected_start"), None)
-            if t_cols and t_start_col is not None and t_start_col["notnull"] == 1:
-                conn.executescript(
-                    """
-                    CREATE TABLE tasks_v3 (
-                        id TEXT PRIMARY KEY,
-                        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                        name TEXT NOT NULL,
-                        description TEXT NOT NULL DEFAULT '',
-                        expected_start TEXT,
-                        actual_start TEXT,
-                        expected_end TEXT,
-                        original_expected_end TEXT,
-                        required_by TEXT,
-                        actual_end TEXT,
-                        percent_complete INTEGER NOT NULL DEFAULT 0,
-                        status TEXT NOT NULL DEFAULT 'planned',
-                        priority TEXT NOT NULL DEFAULT 'medium',
-                        notes TEXT NOT NULL DEFAULT '',
-                        sort_order INTEGER NOT NULL DEFAULT 0
-                    );
-                    INSERT INTO tasks_v3 SELECT * FROM tasks;
-                    DROP TABLE tasks;
-                    ALTER TABLE tasks_v3 RENAME TO tasks;
-                    """
-                )
-
-            # v2 migration: nullable person_id + placeholder_label on assignments
-            cols = conn.execute("PRAGMA table_info(assignments)").fetchall()
-            col_names = {row["name"] for row in cols}
-            person_col = next((row for row in cols if row["name"] == "person_id"), None)
-            needs_rebuild = (
-                "placeholder_label" not in col_names
-                or (person_col is not None and person_col["notnull"] == 1)
-            )
-            if needs_rebuild and cols:
-                has_placeholder = "placeholder_label" in col_names
-                select_placeholder = "placeholder_label" if has_placeholder else "NULL"
-                conn.executescript(
-                    f"""
-                    CREATE TABLE assignments_v2 (
-                        id TEXT PRIMARY KEY,
-                        person_id TEXT REFERENCES people(id) ON DELETE CASCADE,
-                        placeholder_label TEXT,
-                        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                        task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
-                        allocation_pct INTEGER,
-                        start_date TEXT,
-                        end_date TEXT
-                    );
-                    INSERT INTO assignments_v2 (
-                        id, person_id, placeholder_label, project_id, task_id, allocation_pct, start_date, end_date
-                    )
-                    SELECT id, person_id, {select_placeholder}, project_id, task_id, allocation_pct, start_date, end_date
-                    FROM assignments;
-                    DROP TABLE assignments;
-                    ALTER TABLE assignments_v2 RENAME TO assignments;
-                    """
-                )
-            conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '5')"
-            )
+        with conn:
             conn.execute(
                 "INSERT OR IGNORE INTO meta (key, value) VALUES ('plan_version', '1')"
             )
@@ -342,11 +388,24 @@ def read_plan(db_path: Path | None = None) -> PlanDocument:
         conn.close()
 
 
-def write_plan(plan: PlanDocument, db_path: Path | None = None) -> PlanDocument:
+def write_plan(
+    plan: PlanDocument,
+    db_path: Path | None = None,
+    expected_version: int | None = None,
+    checkpoints: list[CheckpointDetail] | None = None,
+) -> PlanDocument:
     init_db(db_path)
     conn = connect(db_path)
     try:
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            ver_row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'plan_version'"
+            ).fetchone()
+            current_version = int(ver_row["value"]) if ver_row else 1
+            if expected_version is not None and current_version != expected_version:
+                raise PlanVersionConflict(current_version)
+
             # Clear existing entities respecting FK order
             conn.execute("DELETE FROM dependencies")
             conn.execute("DELETE FROM assignments")
@@ -464,10 +523,7 @@ def write_plan(plan: PlanDocument, db_path: Path | None = None) -> PlanDocument:
                     for d in plan.dependencies
                 ],
             )
-            ver_row = conn.execute(
-                "SELECT value FROM meta WHERE key = 'plan_version'"
-            ).fetchone()
-            next_ver = (int(ver_row["value"]) + 1) if ver_row else 1
+            next_ver = current_version + 1
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('plan_version', ?)",
                 (str(next_ver),),
@@ -476,6 +532,8 @@ def write_plan(plan: PlanDocument, db_path: Path | None = None) -> PlanDocument:
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at', ?)",
                 (datetime.now(timezone.utc).isoformat(),),
             )
+            if checkpoints:
+                _insert_checkpoints(conn, checkpoints)
     finally:
         conn.close()
     saved = read_plan(db_path)
@@ -503,6 +561,31 @@ def get_plan_version(db_path: Path | None = None) -> int:
     try:
         row = conn.execute("SELECT value FROM meta WHERE key = 'plan_version'").fetchone()
         return int(row["value"]) if row else 1
+    finally:
+        conn.close()
+
+
+def bump_plan_version_after_restore(
+    previous_version: int, db_path: Path | None = None
+) -> int:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        with conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'plan_version'"
+            ).fetchone()
+            restored_version = int(row["value"]) if row else 1
+            next_version = max(previous_version, restored_version) + 1
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('plan_version', ?)",
+                (str(next_version),),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at', ?)",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+        return next_version
     finally:
         conn.close()
 
@@ -754,6 +837,33 @@ def delete_checkpoint_db(checkpoint_id: str, db_path: Path | None = None) -> boo
         conn.close()
 
 
+def _insert_checkpoints(
+    conn: sqlite3.Connection, checkpoints: list[CheckpointDetail]
+) -> None:
+    for checkpoint in checkpoints:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO checkpoints (
+                id, label, note, kind, week_key, created_by, created_at,
+                plan_version, project_count, people_count, plan_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                checkpoint.id,
+                checkpoint.label,
+                checkpoint.note,
+                checkpoint.kind,
+                checkpoint.week_key,
+                checkpoint.created_by,
+                checkpoint.created_at,
+                checkpoint.plan_version,
+                len(checkpoint.plan.projects),
+                len(checkpoint.plan.people),
+                checkpoint.plan.model_dump_json(),
+            ),
+        )
+
+
 def import_checkpoints_db(
     checkpoints: list[CheckpointDetail], db_path: Path | None = None
 ) -> None:
@@ -763,27 +873,6 @@ def import_checkpoints_db(
     conn = connect(db_path)
     try:
         with conn:
-            for c in checkpoints:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO checkpoints (
-                        id, label, note, kind, week_key, created_by, created_at,
-                        plan_version, project_count, people_count, plan_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        c.id,
-                        c.label,
-                        c.note,
-                        c.kind,
-                        c.week_key,
-                        c.created_by,
-                        c.created_at,
-                        c.plan_version,
-                        len(c.plan.projects),
-                        len(c.plan.people),
-                        c.plan.model_dump_json(),
-                    ),
-                )
+            _insert_checkpoints(conn, checkpoints)
     finally:
         conn.close()

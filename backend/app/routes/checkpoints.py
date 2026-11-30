@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 
 from ..db import (
     create_checkpoint_db,
     delete_checkpoint_db,
     get_checkpoint_db,
+    get_plan_version,
     is_db_non_empty,
     list_checkpoints_db,
     update_checkpoint_db,
@@ -64,13 +65,15 @@ def update_checkpoint(
 
 
 @router.post("/{checkpoint_id}/restore", response_model=PlanDocument)
-def restore_checkpoint(checkpoint_id: str) -> PlanDocument:
+def restore_checkpoint(checkpoint_id: str, response: Response) -> PlanDocument:
     found = get_checkpoint_db(checkpoint_id)
     if not found:
         raise HTTPException(status_code=404, detail="Checkpoint not found")
     if is_db_non_empty():
         create_snapshot(f"Auto pre-restore {found.label[:24]}")
-    return write_plan(found.plan)
+    restored = write_plan(found.plan)
+    response.headers["ETag"] = f'"{get_plan_version()}"'
+    return restored
 
 
 @router.delete("/{checkpoint_id}")

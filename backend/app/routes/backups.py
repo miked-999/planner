@@ -8,9 +8,17 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 
-from ..db import connect, get_backup_dir, get_db_path, init_db, read_plan
+from ..db import (
+    bump_plan_version_after_restore,
+    connect,
+    get_backup_dir,
+    get_db_path,
+    get_plan_version,
+    init_db,
+    read_plan,
+)
 from ..schemas import BackupCreateRequest, BackupInfo, PlanDocument
 
 router = APIRouter(prefix="/api/backups", tags=["backups"])
@@ -101,10 +109,12 @@ def create_backup_endpoint(req: BackupCreateRequest) -> BackupInfo:
 
 
 @router.post("/{filename}/restore", response_model=PlanDocument)
-def restore_backup(filename: str) -> PlanDocument:
+def restore_backup(filename: str, response: Response) -> PlanDocument:
     src_backup = _resolve_backup_path(filename)
     init_db()
     live_path = get_db_path()
+    previous_version = get_plan_version()
+    create_snapshot("Auto pre-backup-restore")
 
     src_conn = sqlite3.connect(str(src_backup))
     dest_conn = sqlite3.connect(str(live_path))
@@ -115,7 +125,10 @@ def restore_backup(filename: str) -> PlanDocument:
         dest_conn.close()
         src_conn.close()
 
-    return read_plan()
+    bump_plan_version_after_restore(previous_version)
+    restored = read_plan()
+    response.headers["ETag"] = f'"{get_plan_version()}"'
+    return restored
 
 
 @router.delete("/{filename}")
