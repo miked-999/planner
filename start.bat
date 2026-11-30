@@ -20,8 +20,8 @@ if not exist "frontend\dist\index.html" (
     )
 )
 
-echo Starting Project ^& Resource Planner at http://127.0.0.1:8000 ...
+echo Starting Project ^& Resource Planner at http://127.0.0.1:8002 ...
 echo Press Ctrl+C in this window to stop the server.
-start "" http://127.0.0.1:8000
-"backend\.venv\Scripts\uvicorn.exe" app.main:app --app-dir "%~dp0backend" --host 127.0.0.1 --port 8000
+start "" http://127.0.0.1:8002
+"backend\.venv\Scripts\uvicorn.exe" app.main:app --app-dir "%~dp0backend" --host 127.0.0.1 --port 8002
 endlocal
