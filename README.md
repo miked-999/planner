@@ -35,6 +35,38 @@ make test
 - **Presentation Mode & Stakeholder Snapshots**: Toggle **Present** for a clean read-only view, or click **Snapshot** to export high-DPI PNGs, copy to clipboard, or print a 1-page Landscape PDF.
 - Lossless JSON & Excel CSV exports available via **Data** in the top bar.
 
+## Standalone plan visualiser
+
+The standalone visualiser is a single HTML file for sharing a read-only plan with
+someone who does not run the planner. Export JSON using **Data → Export JSON**
+in the planner, then send the recipient both the export and
+`visualiser/visualiser.html`. They can open the HTML file directly in a modern
+browser and choose **Open plan JSON**. No server, SQLite database, installation
+or internet connection is required. The selected data remains in memory in the
+browser and the visualiser does not modify the JSON file.
+
+The overview, project and people timelines, capacity and project table reuse the
+planner's presentation views. **Plan Details** includes archived and unscheduled
+projects, tasks, assignments, people, unavailability and dependencies. If an
+export contains checkpoints, use the plan selector to view a checkpoint instead
+of the current plan. The visualiser supports current version 2 exports and
+version 1 or bare plan documents; malformed or unsupported files show an error.
+Click a week in **Resource Capacity** for its read-only allocation and leave
+breakdown. In the project timeline, click a project or phase; in the people
+timeline, click an assignment or TBD bar to see its allocation and dates.
+The project timeline also shows unscheduled backlog items and their estimated
+durations above the timeline.
+
+To rebuild the distributable after changing the frontend, run from `frontend`:
+
+```sh
+npm run build:visualiser
+```
+
+The output is `visualiser/visualiser.html`; share that file alone, not the
+development HTML in `frontend`. Building requires the frontend dependencies,
+but opening the resulting file does not.
+
 ## Persistence & API behavior
 
 - SQLite schema upgrades run as ordered migrations at application startup.

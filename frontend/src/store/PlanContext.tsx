@@ -91,6 +91,8 @@ interface PlanContextValue {
   setActiveView: (v: AppView) => void;
   selectedEntity: SelectedEntity | null;
   setSelectedEntity: (sel: SelectedEntity | null) => void;
+  selectedAssignmentId: string | null;
+  setSelectedAssignmentId: (id: string | null) => void;
   teamDrawerOpen: boolean;
   setTeamDrawerOpen: (open: boolean) => void;
   portabilityModalOpen: boolean;
@@ -106,6 +108,7 @@ interface PlanContextValue {
   selectBaselineForCompare: (checkpointId: string) => Promise<void>;
   clearBaselineCompare: () => void;
   isPresentationMode: boolean;
+  isStandalone: boolean;
   setIsPresentationMode: (active: boolean) => void;
 
   // Undo / Redo
@@ -204,8 +207,14 @@ function countOverallocatedPeople(plan: PlanDocument, todayIso: string): number 
   return count;
 }
 
-export function PlanProvider({ children }: { children: React.ReactNode }) {
-  const [livePlan, setLivePlan] = useState<PlanDocument>(EMPTY_PLAN);
+export function PlanProvider({
+  children,
+  standalonePlan,
+}: {
+  children: React.ReactNode;
+  standalonePlan?: PlanDocument;
+}) {
+  const [livePlan, setLivePlan] = useState<PlanDocument>(standalonePlan ?? EMPTY_PLAN);
   const [undoStack, setUndoStack] = useState<PlanDocument[]>([]);
   const [redoStack, setRedoStack] = useState<PlanDocument[]>([]);
 
@@ -217,15 +226,16 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [activeView, setActiveView] = useState<AppView>('timeline');
+  const [activeView, setActiveView] = useState<AppView>(standalonePlan ? 'dashboard' : 'timeline');
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
   const [teamDrawerOpen, setTeamDrawerOpen] = useState(false);
   const [portabilityModalOpen, setPortabilityModalOpen] = useState(false);
   const [snapshotModalOpen, setSnapshotModalOpen] = useState(false);
   const [checkpointsModalOpen, setCheckpointsModalOpen] = useState(false);
   const [compareSummaryModalOpen, setCompareSummaryModalOpen] = useState(false);
   const [activeBaseline, setActiveBaseline] = useState<CheckpointDetail | null>(null);
-  const [isPresentationMode, setIsPresentationMode] = useState(false);
+  const [isPresentationMode, setIsPresentationMode] = useState(Boolean(standalonePlan));
   const [pendingCascade, setPendingCascade] = useState<CascadePreview | null>(null);
 
   const todayIso = useMemo(() => todayIsoLocal(), []);
@@ -255,6 +265,7 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const persistLivePlan = useCallback(async (nextLive: PlanDocument) => {
+    if (standalonePlan) throw new Error('The standalone visualiser is read-only.');
     const seq = ++saveCounterRef.current;
     setSaveStatus('saving');
     try {
@@ -268,9 +279,10 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
         setErrorMessage(err instanceof Error ? err.message : 'Failed to save plan');
       }
     }
-  }, []);
+  }, [standalonePlan]);
 
   useEffect(() => {
+    if (standalonePlan) return;
     let mounted = true;
     api
       .getPlan()
@@ -287,10 +299,11 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [standalonePlan]);
 
   const commitPlan = useCallback(
     (rawNext: PlanDocument) => {
+      if (standalonePlan) throw new Error('The standalone visualiser is read-only.');
       const normalized = recalculateProjectRollups(rawNext);
       if (isWhatIfMode) {
         setWhatIfPlan((prev) => {
@@ -309,7 +322,7 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
         void persistLivePlan(normalized);
       }
     },
-    [isWhatIfMode, persistLivePlan],
+    [isWhatIfMode, persistLivePlan, standalonePlan],
   );
 
   const commitWithCascadeCheck = useCallback(
@@ -1052,6 +1065,8 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
       setActiveView,
       selectedEntity,
       setSelectedEntity,
+      selectedAssignmentId,
+      setSelectedAssignmentId,
       teamDrawerOpen,
       setTeamDrawerOpen,
       portabilityModalOpen,
@@ -1067,6 +1082,7 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
       selectBaselineForCompare,
       clearBaselineCompare,
       isPresentationMode,
+      isStandalone: Boolean(standalonePlan),
       setIsPresentationMode,
       canUndo,
       canRedo,
@@ -1118,6 +1134,7 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
       errorMessage,
       activeView,
       selectedEntity,
+      selectedAssignmentId,
       teamDrawerOpen,
       portabilityModalOpen,
       snapshotModalOpen,
@@ -1128,6 +1145,7 @@ export function PlanProvider({ children }: { children: React.ReactNode }) {
       selectBaselineForCompare,
       clearBaselineCompare,
       isPresentationMode,
+      standalonePlan,
       canUndo,
       canRedo,
       undo,

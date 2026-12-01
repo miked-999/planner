@@ -122,6 +122,8 @@ export function ProjectTimelineView() {
     plan,
     todayIso,
     isPresentationMode,
+    isStandalone,
+    setSelectedAssignmentId,
     activeBaseline,
     comparisonDiff,
     selectedEntity,
@@ -241,9 +243,9 @@ export function ProjectTimelineView() {
       if (isHidden && !showHidden) continue;
 
       // Completed projects live in their own collapsible tray at the bottom (unless the
-      // user explicitly filters to "Completed"). They're left out of Presentation Mode.
+      // user explicitly filters to "Completed"). Presentation Mode omits them except in the standalone viewer.
       const section: TimelineRow['section'] =
-        proj.status === 'completed' && statusFilter === 'all' ? 'completed' : 'main';
+        proj.status === 'completed' && statusFilter === 'all' && !isStandalone ? 'completed' : 'main';
       if (section === 'completed' && isPresentationMode) continue;
 
       const projAssignments = plan.assignments.filter((a) => a.project_id === proj.id);
@@ -349,6 +351,7 @@ export function ProjectTimelineView() {
     showHidden,
     completedTrayOpen,
     isPresentationMode,
+    isStandalone,
     statusFilter,
     personFilter,
     searchQuery,
@@ -865,6 +868,36 @@ export function ProjectTimelineView() {
         </div>
       </div>
 
+      {isStandalone && backlogProjects.length > 0 && (
+        <section
+          aria-label="Unscheduled backlog"
+          className="shrink-0 px-4 py-2.5 border-b bg-purple-500/6 space-y-2 text-xs"
+          style={{ borderColor: 'var(--border-default)' }}
+        >
+          <h2 className="font-semibold text-purple-800 dark:text-purple-300 flex items-center gap-1.5">
+            <Inbox className="w-3.5 h-3.5" aria-hidden="true" />
+            Unscheduled Backlog ({backlogProjects.length})
+          </h2>
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {backlogProjects.map((project) => (
+              <div
+                key={project.id}
+                className="shrink-0 w-68 p-2 rounded-lg border flex items-center gap-2"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-default)' }}
+              >
+                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: project.color }} />
+                <div className="min-w-0">
+                  <div className="font-semibold truncate" title={project.name}>{project.name}</div>
+                  <div style={{ color: 'var(--text-secondary)' }}>
+                    ~{formatDurationLabel(project.estimated_days ?? 10)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Collapsible Unscheduled Backlog Tray */}
       {!isPresentationMode && backlogTrayOpen && backlogProjects.length > 0 && (
         <div
@@ -1051,6 +1084,7 @@ export function ProjectTimelineView() {
                     <div
                       key={w.weekStart}
                       onDragOver={(e) => {
+                        if (isPresentationMode) return;
                         if (e.dataTransfer.types.includes('text/backlog-project-id')) {
                           e.preventDefault();
                           setDropHoverWeek(w.weekStart);
@@ -1060,6 +1094,7 @@ export function ProjectTimelineView() {
                         if (dropHoverWeek === w.weekStart) setDropHoverWeek(null);
                       }}
                       onDrop={(e) => {
+                        if (isPresentationMode) return;
                         const pid = e.dataTransfer.getData('text/backlog-project-id');
                         setDropHoverWeek(null);
                         if (pid) {
@@ -1071,7 +1106,7 @@ export function ProjectTimelineView() {
                         width: 7 * dayPx,
                         borderColor: 'var(--border-default)',
                       }}
-                      title={`${w.shortRange} (Drop backlog item here to schedule)`}
+                      title={isPresentationMode ? w.shortRange : `${w.shortRange} (Drop backlog item here to schedule)`}
                       className={`px-1.5 py-1 border-r flex items-center justify-between transition-colors ${
                         isDropTarget
                           ? 'bg-purple-500/25 text-purple-800 dark:text-purple-200 font-bold'
@@ -1303,6 +1338,7 @@ export function ProjectTimelineView() {
                   key={row.key}
                   data-reorder-row
                   onDragOver={(e) => {
+                    if (isPresentationMode) return;
                     if (
                       !canReorder ||
                       !reorderDrag ||
@@ -1439,7 +1475,8 @@ export function ProjectTimelineView() {
                       <button
                         type="button"
                         onClick={() => {
-                          if (isPresentationMode) return;
+                          if (isPresentationMode && !isStandalone) return;
+                          if (isStandalone) setSelectedAssignmentId(null);
                           setSelectedEntity({
                             type: row.entityType,
                             id: row.id,
@@ -1447,7 +1484,7 @@ export function ProjectTimelineView() {
                           });
                         }}
                         className={`truncate text-left ${
-                          isPresentationMode ? '' : 'cursor-pointer hover:underline'
+                          isPresentationMode && !isStandalone ? '' : 'cursor-pointer hover:underline'
                         } ${row.entityType === 'project' ? 'font-semibold' : 'font-normal'}`}
                       >
                         {row.name}
@@ -1600,6 +1637,7 @@ export function ProjectTimelineView() {
                             if (dropHoverWeek === w.weekStart) setDropHoverWeek(null);
                           }}
                           onDrop={(e) => {
+                            if (isPresentationMode) return;
                             const pid = e.dataTransfer.getData(
                               'text/backlog-project-id',
                             );
@@ -1671,7 +1709,8 @@ export function ProjectTimelineView() {
                       role="button"
                       tabIndex={0}
                       onClick={() => {
-                        if (isPresentationMode) return;
+                        if (isPresentationMode && !isStandalone) return;
+                        if (isStandalone) setSelectedAssignmentId(null);
                         setSelectedEntity({
                           type: row.entityType,
                           id: row.id,
@@ -1679,9 +1718,10 @@ export function ProjectTimelineView() {
                         });
                       }}
                       onKeyDown={(e) => {
-                        if (isPresentationMode) return;
+                        if (isPresentationMode && !isStandalone) return;
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
+                          if (isStandalone) setSelectedAssignmentId(null);
                           setSelectedEntity({
                             type: row.entityType,
                             id: row.id,
@@ -1718,9 +1758,9 @@ export function ProjectTimelineView() {
                         borderColor: row.color,
                       }}
                       className={`absolute z-15 rounded-md border overflow-hidden flex items-center transition-shadow ${
-                        isPresentationMode
-                          ? 'cursor-default'
-                          : 'cursor-grab active:cursor-grabbing'
+                        isStandalone
+                          ? 'cursor-pointer'
+                          : isPresentationMode ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
                       } ${metrics.isForecastLate ? 'ring-1 ring-red-500' : ''}`}
                     >
                       <div
@@ -1807,7 +1847,9 @@ export function ProjectTimelineView() {
             {rows.length === 0 && (
               <div className="p-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                 {backlogProjects.length > 0
-                  ? 'All matching projects are currently in the Unscheduled Backlog tray above — drag one onto a week column to schedule it.'
+                  ? isStandalone
+                    ? 'All matching projects are currently in the Unscheduled Backlog above.'
+                    : 'All matching projects are currently in the Unscheduled Backlog tray above — drag one onto a week column to schedule it.'
                   : 'No scheduled projects match the active filter criteria.'}
                 <div className="mt-2">
                   <StatusPill status="backlog" />

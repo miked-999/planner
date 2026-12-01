@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:visualiser": "tsc -b && vite build --config vite.visualiser.config.ts",
     "preview": "vite preview",
     "test": "vitest run"
   },

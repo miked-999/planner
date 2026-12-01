@@ -30,6 +30,7 @@ export function CapacityView() {
     plan,
     todayIso,
     isPresentationMode,
+    isStandalone,
     upsertAssignment,
     assignPersonToPlaceholder,
     setSelectedEntity,
@@ -70,7 +71,7 @@ export function CapacityView() {
     weekRange: string;
     cell: WeeklyCellCapacity;
   } | null = useMemo(() => {
-    if (!selectedCell || isPresentationMode) return null;
+    if (!selectedCell || (isPresentationMode && !isStandalone)) return null;
     const week = weeks.find((w) => w.weekStart === selectedCell.weekStart);
     if (!week) return null;
 
@@ -94,7 +95,7 @@ export function CapacityView() {
       weekRange: `${week.weekLabel} (${week.shortRange})`,
       cell,
     };
-  }, [selectedCell, isPresentationMode, plan.people, weeks, matrix, tbdDemandRow]);
+  }, [selectedCell, isPresentationMode, isStandalone, plan.people, weeks, matrix, tbdDemandRow]);
 
   if (plan.people.length === 0 && !hasAnyTbd) {
     return (
@@ -267,15 +268,16 @@ export function CapacityView() {
                       >
                         <button
                           type="button"
+                          aria-label={isStandalone ? `Unassigned demand, week of ${w.weekStart}: ${pct}%` : undefined}
                           onClick={() => {
-                            if (isPresentationMode) return;
+                            if (isPresentationMode && !isStandalone) return;
                             setSelectedCell({
                               personId: '__tbd__',
                               weekStart: w.weekStart,
                             });
                           }}
                           className={`w-full py-2 px-1.5 rounded-md inline-flex items-center justify-center gap-1 transition-colors ${
-                            isPresentationMode ? 'cursor-default' : 'cursor-pointer'
+                            isPresentationMode && !isStandalone ? 'cursor-default' : 'cursor-pointer'
                           } ${
                             pct > 0
                               ? 'border border-dashed border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300 font-semibold'
@@ -339,15 +341,16 @@ export function CapacityView() {
                         >
                           <button
                             type="button"
+                            aria-label={isStandalone ? `${person.name}, week of ${w.weekStart}: ${pct}%` : undefined}
                             onClick={() => {
-                              if (isPresentationMode) return;
+                              if (isPresentationMode && !isStandalone) return;
                               setSelectedCell({
                                 personId: person.id,
                                 weekStart: w.weekStart,
                               });
                             }}
                             className={`w-full py-2 px-1.5 rounded-md inline-flex items-center justify-center gap-1.5 transition-colors relative ${
-                              isPresentationMode ? 'cursor-default' : 'cursor-pointer'
+                              isPresentationMode && !isStandalone ? 'cursor-default' : 'cursor-pointer'
                             } ${cellTone} ${isActive ? 'ring-2 ring-blue-500' : ''}`}
                           >
                             {dotTone && (
@@ -415,7 +418,7 @@ export function CapacityView() {
                 <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>
                   Overallocated by {activeCellData.cell.weeklyPct - 100}% this week.
-                  Adjust percentages below or shift dates.
+                  {!isStandalone && ' Adjust percentages below or shift dates.'}
                 </span>
               </div>
             )}
@@ -447,7 +450,7 @@ export function CapacityView() {
                       ? plan.tasks.find((t) => t.id === rawAsg.task_id)
                       : undefined;
                   const win =
-                    rawAsg && !rawAsg.person_id
+                    !isStandalone && rawAsg && !rawAsg.person_id
                       ? resolveAssignmentWindow(rawAsg, proj, task)
                       : null;
                   const topMatches = win
@@ -494,7 +497,7 @@ export function CapacityView() {
                           </div>
                         </div>
 
-                        {item.projectId && (
+                        {item.projectId && !isStandalone && (
                           <button
                             type="button"
                             onClick={() => {
@@ -522,7 +525,12 @@ export function CapacityView() {
                         )}
                       </div>
 
-                      {rawAsg && (
+                      {isStandalone && (
+                        <div className="pt-1 border-t" style={{ borderColor: 'var(--border-default)' }}>
+                          {item.kind === 'leave' ? 'Unavailability' : 'Allocation'}: <strong>{item.allocationPct}%</strong>
+                        </div>
+                      )}
+                      {rawAsg && !isStandalone && (
                         <div
                           className="flex items-center justify-between gap-2 pt-1 border-t"
                           style={{ borderColor: 'var(--border-default)' }}
@@ -560,7 +568,7 @@ export function CapacityView() {
                       )}
 
                       {/* Inline "Who fits?" quick assign for TBD slots */}
-                      {rawAsg && !rawAsg.person_id && topMatches.length > 0 && (
+                      {!isStandalone && rawAsg && !rawAsg.person_id && topMatches.length > 0 && (
                         <div
                           className="pt-2 border-t space-y-1.5"
                           style={{ borderColor: 'var(--border-default)' }}

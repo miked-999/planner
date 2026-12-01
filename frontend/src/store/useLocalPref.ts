@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 const PREFIX = 'planner.pref.';
+let preferencesEnabled = true;
+
+export function disableLocalPreferences() {
+  preferencesEnabled = false;
+}
 
 function readPref<T>(key: string, fallback: T): T {
+  if (!preferencesEnabled) return fallback;
   try {
     const raw = window.localStorage.getItem(PREFIX + key);
     return raw === null ? fallback : (JSON.parse(raw) as T);
@@ -20,6 +26,7 @@ export function useLocalPref<T>(key: string, fallback: T): [T, (next: T | ((prev
   const [value, setValue] = useState<T>(() => readPref(key, fallback));
 
   useEffect(() => {
+    if (!preferencesEnabled) return;
     try {
       window.localStorage.setItem(PREFIX + key, JSON.stringify(value));
     } catch {

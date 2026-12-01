@@ -74,7 +74,9 @@ export function PeopleTimelineView() {
     plan,
     todayIso,
     isPresentationMode,
+    isStandalone,
     setSelectedEntity,
+    setSelectedAssignmentId,
     setTeamDrawerOpen,
   } = usePlan();
 
@@ -418,7 +420,7 @@ export function PeopleTimelineView() {
                       <span>Unassigned (TBD)</span>
                     </div>
                     <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      Click bar to match team
+                      {isStandalone ? 'Click a bar for allocation details' : 'Click bar to match team'}
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded border border-dashed border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold">
@@ -464,7 +466,8 @@ export function PeopleTimelineView() {
                         key={bar.id}
                         type="button"
                         onClick={() => {
-                          if (isPresentationMode || !bar.projectId) return;
+                          if ((isPresentationMode && !isStandalone) || !bar.projectId) return;
+                          if (isStandalone) setSelectedAssignmentId(bar.id);
                           setSelectedEntity(
                             bar.taskId
                               ? {
@@ -611,7 +614,8 @@ export function PeopleTimelineView() {
                           key={bar.id}
                           type="button"
                           onClick={() => {
-                            if (isPresentationMode || !bar.projectId) return;
+                            if ((isPresentationMode && !isStandalone) || !bar.projectId) return;
+                            if (isStandalone) setSelectedAssignmentId(bar.id);
                             setSelectedEntity(
                               bar.taskId
                                 ? {
@@ -635,7 +639,7 @@ export function PeopleTimelineView() {
                             backgroundColor: bar.color,
                           }}
                           className={`absolute z-15 rounded-md text-white px-2 flex items-center justify-between gap-1 text-[11px] font-medium shadow-2xs overflow-hidden ${
-                            isPresentationMode
+                            isPresentationMode && !isStandalone
                               ? 'cursor-default'
                               : 'hover:brightness-105 cursor-pointer'
                           }`}
